@@ -1,0 +1,28 @@
+#include "standard_g4_dunevd10kt.fcl"
+
+process_name: G4Active
+
+services.Geometry.GDML: "dunevd10kt_fullvd_wires.gdml"
+services.Geometry.Name: "dunevd10kt_fullvd_wires"
+services.Geometry.ROOT: "dunevd10kt_fullvd_wires.gdml"
+
+# Geant4 (larg4) reads its own GDML; keep it in sync with Geometry
+services.LArG4Detector.gdmlFileName_: "dunevd10kt_fullvd_wires.gdml"
+
+# AuxDet geometry must match too
+services.AuxDetGeometry.GDML: "dunevd10kt_fullvd_wires.gdml"
+
+# Step limits: HD volume names -> VD volume name (value in mm)
+services.LArG4Detector.volumeNames: [ "volTPCActive" ]
+services.LArG4Detector.stepLimits:  [ 0.4 ]
+
+# laropticks: GPU optical photon simulation from IonAndScint energy deposits
+physics.producers.optical: {
+  module_type     : PDFullSimOpticks
+  SimulationLabel : "IonAndScint"
+  SavePrimary     : true
+  UseTracks       : false
+}
+
+# run it after the existing simulation chain (IonAndScint must come first)
+physics.simulate: [ @sequence::physics.simulate, optical ]

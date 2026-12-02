@@ -29,6 +29,7 @@ if [[ -z "${OPTICKS_MAX_PHOTON:-}" ]]; then
 
     else
         echo "Warning: nvidia-smi not found."
+	export OPTICKS_MAX_PHOTON=50000000
     fi
 
 fi

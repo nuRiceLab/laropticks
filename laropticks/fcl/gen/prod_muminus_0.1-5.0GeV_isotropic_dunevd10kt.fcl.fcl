@@ -1,0 +1,5 @@
+#include "prod_muminus_0.1-5.0GeV_isotropic_dunevd10kt_1x8x14_3view.fcl"
+
+services.Geometry.GDML: "dunevd10kt_fullvd_wires.gdml"
+services.Geometry.Name: "dunevd10kt_fullvd_wires"
+services.Geometry.ROOT: "dunevd10kt_fullvd_wires.gdml"
