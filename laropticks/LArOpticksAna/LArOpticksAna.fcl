@@ -1,0 +1,28 @@
+BEGIN_PROLOG
+
+laropticks_ana:
+{
+  module_type:     "LArOpticksAna"
+
+  # Truth
+  GeneratorLabel:  "generator"
+  G4Label:         "largeant"
+  # The label of the optical simulation ("optical") is set in the PhotonBackTrackerService,
+  # see run_LArOpticksAna_dune10kt_1x2x6.fcl
+
+  # Photon detectors
+  OpHitLabel:      "ophitspe"      # must be the InputModule of opflash
+  OpFlashLabel:    "opflash"
+
+  # Pandora
+  PFParticleLabel: "pandora"
+  TrackLabel:      "pandoraTrack"
+  ShowerLabel:     "pandoraShower"
+  CaloLabel:       "pandoracalo"
+  PIDLabel:        "pandorapid"
+  HitLabel:        "hitfd"         # hits given to Pandora, used for the completeness only
+
+  SavePhotons:     true            # sdp_ branches: every simulated photon deposit
+}
+
+END_PROLOG

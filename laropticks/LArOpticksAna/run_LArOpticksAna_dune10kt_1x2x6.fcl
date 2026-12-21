@@ -1,0 +1,40 @@
+# Flat TTree with photon detectors, Pandora and truth, for the DUNE FD-HD 1x2x6 geometry.
+# Input: output of standard_reco2 (or standard_reco), run on events simulated with Opticks.
+#
+#   lar -c run_LArOpticksAna_dune10kt_1x2x6.fcl -s reco2.root -T anatree.root
+
+#include "services_dune.fcl"
+#include "LArOpticksAna.fcl"
+
+process_name: LArOpticksAna
+
+services:
+{
+  TFileService:          { fileName: "laropticks_anatree.root" }
+  TimeTracker:           {}
+  MemoryTracker:         {}
+  RandomNumberGenerator: {}
+  message:               @local::dune_message_services_prod
+  @table::dunefd_1x2x6_reco_services
+}
+
+# Backtrack the photons made by Opticks. The DUNE default is "PDFastSim".
+services.PhotonBackTrackerService.PhotonBackTracker.G4ModuleLabels: ["optical"]
+
+# Delay [ns] between a photon and the PeakTime of its OpHit. The DUNE default of 260 ns is for
+# OpHits made from raw waveforms. "ophitspe" uses deconvolved waveforms, whose peak is at the
+# arrival time of the photons. Compare ophit_peaktime with sdp_time to tune it.
+services.PhotonBackTrackerService.PhotonBackTracker.Delay: 0
+
+source:
+{
+  module_type: RootInput
+  maxEvents:   -1
+}
+
+physics:
+{
+  analyzers: { ana: @local::laropticks_ana }
+  analysis:  [ ana ]
+  end_paths: [ analysis ]
+}
