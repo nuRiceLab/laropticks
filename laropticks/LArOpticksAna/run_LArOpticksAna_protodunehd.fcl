@@ -1,0 +1,48 @@
+# Flat TTree with photon detectors, Pandora and truth, for the ProtoDUNE-HD geometry (protodunehdv6).
+# Input: output of standard_reco_protodunehd_MC.fcl, run on events simulated with Opticks.
+#
+#   lar -c run_LArOpticksAna_protodunehd.fcl \
+#       -s prod_beam_p1GeV_cosmics_protodunehd_g4_wRiceOpticks_detsim_reco.root -T anatree_pdhd.root
+
+#include "services_dune.fcl"
+#include "LArOpticksAna.fcl"
+
+process_name: LArOpticksAna
+
+services:
+{
+  TFileService:          { fileName: "laropticks_anatree_protodunehd.root" }
+  TimeTracker:           {}
+  MemoryTracker:         {}
+  RandomNumberGenerator: {}
+  message:               @local::dune_message_services_prod
+  # Geometry, DuneApaWireReadout channel map, clocks and space charge, as in the reconstruction
+  @table::protodunehd_services
+}
+
+# True energy deposits behind the TPC hits, as in standard_reco_protodunehd_MC.fcl
+services.BackTrackerService.BackTracker.SimChannelModuleLabel: "tpcrawdecoder:simpleSC"
+
+# Backtrack the photons made by Opticks. The ProtoDUNE-HD default is "largeant".
+services.PhotonBackTrackerService.PhotonBackTracker.G4ModuleLabels: ["optical"]
+
+# (OpHit PeakTime) - (true photon time) [ns]. The ProtoDUNE-HD digitizer stamps the waveforms with
+# the Geant4 time, and the OpHit finder then subtracts the trigger time, DefaultTrigTime = 250 us.
+# To check it: ophit_peaktime + trigger_time (both in us) should match sdp_time / 1000.
+services.PhotonBackTrackerService.PhotonBackTracker.Delay: -250000
+
+source:
+{
+  module_type: RootInput
+  maxEvents:   -1
+}
+
+physics:
+{
+  analyzers: { ana: @local::laropticks_ana_protodunehd }
+  analysis:  [ ana ]
+  end_paths: [ analysis ]
+}
+
+# Print, for each event, the size of the optical products and the light left after each stage
+physics.analyzers.ana.Debug: true
