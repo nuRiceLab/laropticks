@@ -29,9 +29,11 @@
 #include "lardata/DetectorInfoServices/DetectorClocksService.h"
 #include "lardataobj/AnalysisBase/Calorimetry.h"
 #include "lardataobj/AnalysisBase/ParticleID.h"
+#include "lardataobj/RawData/OpDetWaveform.h"
 #include "lardataobj/RecoBase/Hit.h"
 #include "lardataobj/RecoBase/OpFlash.h"
 #include "lardataobj/RecoBase/OpHit.h"
+#include "lardataobj/RecoBase/OpWaveform.h"
 #include "lardataobj/RecoBase/PFParticle.h"
 #include "lardataobj/RecoBase/PFParticleMetadata.h"
 #include "lardataobj/RecoBase/Shower.h"
@@ -39,6 +41,7 @@
 #include "lardataobj/RecoBase/Track.h"
 #include "lardataobj/RecoBase/Vertex.h"
 #include "lardataobj/Simulation/OpDetBacktrackerRecord.h"
+#include "lardataobj/Simulation/SimEnergyDeposit.h"
 #include "larsim/MCCheater/BackTrackerService.h"
 #include "larsim/MCCheater/ParticleInventoryService.h"
 #include "larsim/MCCheater/PhotonBackTrackerService.h"
@@ -71,7 +74,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <fstream>
 #include <functional>
+#include <iomanip>
+#include <iostream>
 #include <map>
 #include <optional>
 #include <set>
@@ -88,7 +94,10 @@ namespace laropticks {
       using Comment = fhicl::Comment;
       using Tag = fhicl::Atom<art::InputTag>;
 
-      Tag GeneratorLabel{Name("GeneratorLabel"), Comment("simb::MCTruth"), "generator"};
+      Tag GeneratorLabel{Name("GeneratorLabel"),
+                         Comment("simb::MCTruth of the main generator. Its entries come first; "
+                                 "those of any other generator (cosmics, ...) follow"),
+                         "generator"};
       Tag G4Label{Name("G4Label"), Comment("simb::MCParticle"), "largeant"};
       Tag OpHitLabel{Name("OpHitLabel"), Comment("recob::OpHit used by the flashes"), "ophitspe"};
       Tag OpFlashLabel{Name("OpFlashLabel"), Comment("recob::OpFlash"), "opflash"};
@@ -102,6 +111,13 @@ namespace laropticks {
       Tag HitLabel{Name("HitLabel"),
                    Comment("recob::Hit given to Pandora. Only used to compute the completeness"),
                    "hitfd"};
+      Tag EdepLabel{Name("EdepLabel"),
+                    Comment("sim::SimEnergyDeposit with the number of scintillation photons made"),
+                    "IonAndScint"};
+      fhicl::Atom<bool> Debug{
+        Name("Debug"),
+        Comment("Print the size of the optical products and the light left after each stage"),
+        false};
       fhicl::Atom<bool> SavePhotons{
         Name("SavePhotons"),
         Comment("Save the sdp_ branches: every photon deposit, per detector, ns and particle"),
@@ -113,6 +129,7 @@ namespace laropticks {
 
     void beginJob() override;
     void analyze(art::Event const& event) override;
+    void endJob() override;
 
   private:
     /// Energy that each particle deposited in a hit [MeV]
@@ -159,6 +176,8 @@ namespace laropticks {
     void FillGenerator(art::Event const& event);
     void FillMCParticles(art::Event const& event);
     void FillSimulatedPhotons();
+    void FillScintillation(art::Event const& event);
+    void FillWaveforms(art::Event const& event);
     void FillOptical(art::Event const& event);
     void FillPandora(art::Event const& event);
 
@@ -179,8 +198,15 @@ namespace laropticks {
     art::Handle<std::vector<T>> Get(art::Event const& event, art::InputTag const& tag);
     void WarnOnce(std::string const& message);
 
+    /// Debug printout. PrintSizes prints one line per collection of T, whatever its label.
+    void PrintEvent(art::Event const& event);
+    void PrintGeometryFile() const;
+    template <typename T>
+    void PrintSizes(art::Event const& event, std::string const& type) const;
+
     art::InputTag const fGeneratorLabel, fG4Label, fOpHitLabel, fOpFlashLabel, fPFParticleLabel,
-      fTrackLabel, fShowerLabel, fCaloLabel, fPIDLabel, fHitLabel;
+      fTrackLabel, fShowerLabel, fCaloLabel, fPIDLabel, fHitLabel, fEdepLabel;
+    bool const fDebug;
     bool const fSavePhotons;
 
     TTree* fTree = nullptr;
@@ -195,6 +221,7 @@ namespace laropticks {
     double fPhotonDelay = 0.; ///< [ns]
     std::optional<detinfo::DetectorClocksData> fClocks;
     std::map<int, int> fMCIndexByTrackID;
+    std::map<art::Ptr<simb::MCTruth>, int> fTruthIndex; ///< position in the mctruth_ branches
     std::map<art::Ptr<recob::Hit>, EnergyByTrack> fHitEnergies;
     EnergyByTrack fTotalHitEnergy; ///< summed over all the hits of the event
 
@@ -208,6 +235,7 @@ namespace laropticks {
     double fGeoX, fGeoY, fGeoZ, fGeoLength, fGeoWidth, fGeoHeight;
 
     // --- Generator ---
+    std::vector<std::string> fTruthLabel;
     std::vector<int> fTruthOrigin, fTruthNParticles, fNuPdg, fNuCCNC, fNuMode, fNuInteraction,
       fNuTarget, fNuLeptonPdg;
     std::vector<float> fNuE, fNuVx, fNuVy, fNuVz, fNuW, fNuX, fNuY, fNuQ2, fNuLeptonE;
@@ -226,6 +254,20 @@ namespace laropticks {
     std::vector<int> fSdpOpDet, fSdpTrackID;
     std::vector<float> fSdpPhotons, fSdpEnergy, fSdpX, fSdpY, fSdpZ;
     std::vector<double> fSdpTime;
+
+    // --- Light left after each stage. kNoValue if the input file does not have that product ---
+    double fEdepN, fEdepEnergy, fPhotonsMade, fPhotonsMadeFast, fPhotonsMadeSlow, fPhotonsArrived;
+
+    // --- Optical waveforms: digitized (raw), and the part of them that was deconvolved ---
+    std::vector<int> fWfChannel, fWfOpDet, fWfNSamples, fWfDecoSamples;
+    std::vector<double> fWfStart, fWfPeakTime;
+    std::vector<float> fWfBaseline, fWfPeak, fWfDecoPeak;
+
+    /// Number of events that still have something after each stage, for the summary of the job
+    struct {
+      int events = 0, edeps = 0, arrived = 0, waveforms = 0, hits = 0, flashes = 0;
+      double photonsMade = 0., photonsArrived = 0., nWaveforms = 0., nHits = 0., nFlashes = 0.;
+    } fJob;
 
     // --- OpHits ---
     std::vector<int> fHitChannel, fHitOpDet, fHitFrame, fHitFlashIndex;
@@ -281,6 +323,8 @@ namespace laropticks {
     , fCaloLabel(config().CaloLabel())
     , fPIDLabel(config().PIDLabel())
     , fHitLabel(config().HitLabel())
+    , fEdepLabel(config().EdepLabel())
+    , fDebug(config().Debug())
     , fSavePhotons(config().SavePhotons())
   {}
 
@@ -364,7 +408,16 @@ namespace laropticks {
     fTree->Branch("trigger_time", &fTriggerTime);
     fTree->Branch("beam_time", &fBeamTime);
 
+    // Light: made by IonAndScint, and reaching the optical detectors
+    fTree->Branch("light_nedeps", &fEdepN);
+    fTree->Branch("light_edep_energy", &fEdepEnergy); // [MeV]
+    fTree->Branch("light_photons_made", &fPhotonsMade);
+    fTree->Branch("light_photons_made_fast", &fPhotonsMadeFast);
+    fTree->Branch("light_photons_made_slow", &fPhotonsMadeSlow);
+    fTree->Branch("light_photons_arrived", &fPhotonsArrived);
+
     // Generator: one entry per simb::MCTruth. The nu_ values are kNoValue if it has no neutrino.
+    Book("mctruth_label", fTruthLabel); // module label of its generator
     Book("mctruth_origin", fTruthOrigin);
     Book("mctruth_nparticles", fTruthNParticles);
     Book("nu_pdg", fNuPdg);
@@ -423,6 +476,17 @@ namespace laropticks {
       Book("sdp_y", fSdpY);
       Book("sdp_z", fSdpZ);
     }
+
+    // Digitized waveforms. Times in us, as stamped by the digitizer; amplitudes above baseline
+    Book("wf_opchannel", fWfChannel);
+    Book("wf_opdet", fWfOpDet);
+    Book("wf_start", fWfStart);
+    Book("wf_nsamples", fWfNSamples);
+    Book("wf_baseline", fWfBaseline); // [ADC]
+    Book("wf_peak", fWfPeak);         // [ADC]
+    Book("wf_peaktime", fWfPeakTime);
+    Book("wf_deco_nsamples", fWfDecoSamples); // samples deconvolved, -1 if no deconvolution
+    Book("wf_deco_peak", fWfDecoPeak);
 
     // OpHits
     Book("ophit_opchannel", fHitChannel);
@@ -553,6 +617,7 @@ namespace laropticks {
       clear();
     fPhotonRecords.clear();
     fMCIndexByTrackID.clear();
+    fTruthIndex.clear();
     fHitEnergies.clear();
     fTotalHitEnergy.clear();
 
@@ -578,8 +643,23 @@ namespace laropticks {
       FillMCParticles(event);
       FillSimulatedPhotons();
     }
+    FillScintillation(event);
+    FillWaveforms(event);
     FillOptical(event);
     FillPandora(event);
+
+    ++fJob.events;
+    if (fPhotonsMade > 0.) ++fJob.edeps;
+    if (fPhotonsArrived > 0.) ++fJob.arrived;
+    if (!fWfChannel.empty()) ++fJob.waveforms;
+    if (!fHitChannel.empty()) ++fJob.hits;
+    if (!fFlashTime.empty()) ++fJob.flashes;
+    fJob.photonsMade += std::max(0., fPhotonsMade);
+    fJob.photonsArrived += std::max(0., fPhotonsArrived);
+    fJob.nWaveforms += fWfChannel.size();
+    fJob.nHits += fHitChannel.size();
+    fJob.nFlashes += fFlashTime.size();
+    if (fDebug) PrintEvent(event);
 
     fTree->Fill();
   }
@@ -608,10 +688,26 @@ namespace laropticks {
   //--------------------------------------------------------------------------//
   void LArOpticksAna::FillGenerator(art::Event const& event)
   {
-    auto const truths = Get<simb::MCTruth>(event, fGeneratorLabel);
-    if (!truths.isValid()) return;
+    // An event can have several generators, e.g. beam, cosmics and radiologicals in ProtoDUNE.
+    // The main one goes first, and is skipped when it is seen again among all of them.
+    std::vector<art::Handle<std::vector<simb::MCTruth>>> collections{
+      Get<simb::MCTruth>(event, fGeneratorLabel)};
+    for (auto const& handle : event.getMany<std::vector<simb::MCTruth>>())
+      collections.push_back(handle);
 
-    for (simb::MCTruth const& truth : *truths) {
+    std::vector<std::pair<art::Ptr<simb::MCTruth>, std::string>> truths;
+    for (auto const& handle : collections) {
+      if (!handle.isValid()) continue;
+      for (std::size_t i = 0; i < handle->size(); ++i) {
+        art::Ptr<simb::MCTruth> const ptr(handle, i);
+        if (fTruthIndex.emplace(ptr, truths.size()).second)
+          truths.emplace_back(ptr, handle.provenance()->moduleLabel());
+      }
+    }
+
+    for (auto const& [ptr, label] : truths) {
+      simb::MCTruth const& truth = *ptr;
+      fTruthLabel.push_back(label);
       fTruthOrigin.push_back(truth.Origin());
       fTruthNParticles.push_back(truth.NParticles());
 
@@ -656,8 +752,10 @@ namespace laropticks {
       fMCMother.push_back(p.Mother());
       fMCEve.push_back(EveID(p.TrackId()));
       fMCStatus.push_back(p.StatusCode());
-      fMCTruthIndex.push_back(
-        truthOf.isValid() && !truthOf.at(i).empty() ? int(truthOf.at(i).front().key()) : -1);
+      auto const truth = truthOf.isValid() && !truthOf.at(i).empty() ?
+                           fTruthIndex.find(truthOf.at(i).front()) :
+                           fTruthIndex.end();
+      fMCTruthIndex.push_back(truth == fTruthIndex.end() ? -1 : truth->second);
       fMCNDaughters.push_back(p.NumberDaughters());
       fMCProcess.push_back(p.Process());
       fMCEndProcess.push_back(p.EndProcess());
@@ -705,6 +803,206 @@ namespace laropticks {
       for (truth::Light const& l : light.byTrack)
         if (int const i = MCIndex(l.trackID); i >= 0) fMCPhotons[i] += l.photons;
     }
+  }
+
+  //--------------------------------------------------------------------------//
+  void LArOpticksAna::FillScintillation(art::Event const& event)
+  {
+    fEdepN = fEdepEnergy = fPhotonsMade = fPhotonsMadeFast = fPhotonsMadeSlow = kNoValue;
+    fPhotonsArrived = kNoValue;
+    if (!fHasTruth) return;
+
+    auto const edeps = Get<sim::SimEnergyDeposit>(event, fEdepLabel);
+    if (edeps.isValid()) {
+      fEdepN = edeps->size();
+      fEdepEnergy = fPhotonsMade = fPhotonsMadeFast = fPhotonsMadeSlow = 0.;
+      for (sim::SimEnergyDeposit const& edep : *edeps) {
+        fEdepEnergy += edep.Energy();
+        fPhotonsMade += edep.NumPhotons();
+        fPhotonsMadeFast += edep.NumFPhotons();
+        fPhotonsMadeSlow += edep.NumSPhotons();
+      }
+    }
+
+    if (fPhotonRecords.empty()) return;
+    fPhotonsArrived = 0.;
+    for (float const photons : fOpDetLight.photons)
+      fPhotonsArrived += photons;
+  }
+
+  //--------------------------------------------------------------------------//
+  void LArOpticksAna::FillWaveforms(art::Event const& event)
+  {
+    auto const& readout = art::ServiceHandle<geo::WireReadout const>()->Get();
+    double const tick = fClocks->OpticalClock().TickPeriod(); // [us]
+    std::map<std::pair<int, double>, std::size_t> position;   // by channel and start time
+
+    for (auto const& handle : event.getMany<std::vector<raw::OpDetWaveform>>())
+      for (raw::OpDetWaveform const& waveform : *handle) {
+        std::vector<short> samples(waveform.Waveform().begin(), waveform.Waveform().end());
+        if (samples.empty()) continue;
+        auto const peak = std::max_element(samples.begin(), samples.end());
+        double const peakADC = *peak;
+        double const peakTime = waveform.TimeStamp() + tick * (peak - samples.begin());
+        auto const middle = samples.begin() + samples.size() / 2;
+        std::nth_element(samples.begin(), middle, samples.end()); // the median is the baseline
+
+        int const channel = waveform.ChannelNumber();
+        position.emplace(std::make_pair(channel, double(waveform.TimeStamp())), fWfChannel.size());
+        fWfChannel.push_back(channel);
+        fWfOpDet.push_back(readout.OpDetFromOpChannel(channel));
+        fWfStart.push_back(waveform.TimeStamp());
+        fWfNSamples.push_back(samples.size());
+        fWfBaseline.push_back(*middle);
+        fWfPeak.push_back(peakADC - *middle);
+        fWfPeakTime.push_back(peakTime);
+        fWfDecoSamples.push_back(-1); // filled below
+        fWfDecoPeak.push_back(kNoValue);
+      }
+
+    for (auto const& handle : event.getMany<std::vector<recob::OpWaveform>>())
+      for (recob::OpWaveform const& waveform : *handle) {
+        auto const raw =
+          position.find(std::make_pair(int(waveform.Channel()), double(waveform.TimeStamp())));
+        if (raw == position.end()) continue;
+        // The Deconvolution module fills with zeros what it does not deconvolve
+        auto const& signal = waveform.SignalROI();
+        int nSamples = 0;
+        float peak = 0.f;
+        for (std::size_t i = 0; i < signal.size(); ++i) {
+          float const value = signal[i];
+          if (value == 0.f) continue;
+          nSamples = i + 1;
+          peak = std::max(peak, value);
+        }
+        fWfDecoSamples[raw->second] = nSamples;
+        fWfDecoPeak[raw->second] = peak;
+      }
+  }
+
+  //--------------------------------------------------------------------------//
+  template <typename T>
+  void LArOpticksAna::PrintSizes(art::Event const& event, std::string const& type) const
+  {
+    auto const handles = event.getMany<std::vector<T>>();
+    if (handles.empty())
+      std::cout << "    " << std::left << std::setw(30) << type << "not in this file\n";
+    for (auto const& handle : handles) {
+      auto const& source = *handle.provenance();
+      std::cout << "    " << std::left << std::setw(30) << type << std::setw(34)
+                << source.moduleLabel() + ":" + source.productInstanceName() + ":" +
+                     source.processName()
+                << std::right << std::setw(10) << handle->size() << "\n";
+    }
+  }
+
+  void LArOpticksAna::PrintGeometryFile() const
+  {
+    // Opticks needs the optical properties that only the GDML files of laropticks have
+    std::string const path = art::ServiceHandle<geo::Geometry const>()->GDMLFile();
+    std::ifstream file(path);
+    bool found = false;
+    for (std::string line; !found && std::getline(file, line);)
+      found = line.find("ArapucaWindowProperties") != std::string::npos;
+    std::cout << "\n[LArOpticksAna] Geometry file of this job: " << path << "\n    "
+              << (found ? "It has" : "WARNING: it does NOT have")
+              << " the ArapucaWindowProperties that Opticks needs\n";
+  }
+
+  void LArOpticksAna::PrintEvent(art::Event const& event)
+  {
+    if (fJob.events == 1) PrintGeometryFile();
+
+    std::cout << "\n[LArOpticksAna] ===== Run " << fRun << ", subrun " << fSubRun << ", event "
+              << fEvent << " =====\n  Optical data products (label:instance:process, size)\n";
+    PrintSizes<sim::SimEnergyDeposit>(event, "sim::SimEnergyDeposit");
+    PrintSizes<sim::OpDetBacktrackerRecord>(event, "sim::OpDetBacktrackerRecord");
+    PrintSizes<raw::OpDetWaveform>(event, "raw::OpDetWaveform");
+    PrintSizes<recob::OpWaveform>(event, "recob::OpWaveform");
+    PrintSizes<recob::OpHit>(event, "recob::OpHit");
+    PrintSizes<recob::OpFlash>(event, "recob::OpFlash");
+
+    std::cout << "  Light after each stage\n";
+    auto const& geometry = *art::ServiceHandle<geo::Geometry const>();
+    int nPrimaries = 0;
+    for (std::size_t i = 0; i < fMCTrackID.size(); ++i) {
+      if (fMCProcess[i] != "primary" || ++nPrimaries > 5) continue;
+      geo::Point_t const start{fMCStartX[i], fMCStartY[i], fMCStartZ[i]};
+      std::cout << "    primary PDG " << fMCPdg[i] << ", " << 1000. * (fMCE[i] - fMCMass[i])
+                << " MeV kinetic, starts at (" << fMCStartX[i] << ", " << fMCStartY[i] << ", "
+                << fMCStartZ[i] << ") cm, "
+                << (geometry.FindTPCAtPosition(start).isValid ? "inside" : "OUTSIDE") << " the TPCs\n";
+    }
+    if (nPrimaries > 5) std::cout << "    ... " << nPrimaries << " primaries in total\n";
+
+    if (fEdepN < 0.)
+      std::cout << "    photons made:    unknown, no '" << fEdepLabel.encode()
+                << "' deposits in this file (detsim drops them). Run on the g4 file.\n";
+    else
+      std::cout << "    photons made:    " << fPhotonsMade << " (" << fPhotonsMadeFast << " fast, "
+                << fPhotonsMadeSlow << " slow) from " << fEdepEnergy << " MeV in " << fEdepN
+                << " deposits\n";
+
+    if (fPhotonsArrived < 0.)
+      std::cout << "    photons arrived: unknown, no OpDetBacktrackerRecord was read\n";
+    else {
+      std::map<int, double> byOpDet;
+      for (std::size_t i = 0; i < fOpDetLight.parent.size(); ++i)
+        byOpDet[fOpDetLight.parent[i]] += fOpDetLight.photons[i];
+      auto const most = std::max_element(
+        byOpDet.begin(), byOpDet.end(), [](auto const& a, auto const& b) {
+          return a.second < b.second;
+        });
+      std::cout << "    photons arrived: " << fPhotonsArrived << " on " << byOpDet.size()
+                << " optical detectors";
+      if (most != byOpDet.end())
+        std::cout << ", at most " << most->second << " on detector " << most->first;
+      if (fPhotonsMade > 0.)
+        std::cout << " (" << 100. * fPhotonsArrived / fPhotonsMade << "% of those made)";
+      std::cout << "\n";
+    }
+
+    if (!fWfChannel.empty()) {
+      std::size_t const most = std::max_element(fWfPeak.begin(), fWfPeak.end()) - fWfPeak.begin();
+      std::cout << "    waveforms:       " << fWfChannel.size() << ", highest peak " << fWfPeak[most]
+                << " ADC above baseline (channel " << fWfChannel[most] << ", " << fWfPeakTime[most]
+                << " us)\n";
+      int nCut = 0;
+      double lost = 0., all = 0.;
+      for (std::size_t i = 0; i < fWfChannel.size(); ++i) {
+        if (fWfDecoSamples[i] < 0) continue;
+        all += fWfNSamples[i];
+        if (fWfDecoSamples[i] >= fWfNSamples[i]) continue;
+        ++nCut;
+        lost += fWfNSamples[i] - fWfDecoSamples[i];
+      }
+      if (nCut > 0)
+        std::cout << "    deconvolution:   WARNING: " << nCut
+                  << " waveforms are longer than what was deconvolved; " << 100. * lost / all
+                  << "% of all samples cannot give OpHits\n";
+    }
+    double hitPE = 0.;
+    for (float const pe : fHitPE)
+      hitPE += pe;
+    std::cout << "    reconstructed:   " << fHitChannel.size() << " OpHits with " << hitPE
+              << " PE, " << fFlashTime.size() << " OpFlashes" << std::endl;
+  }
+
+  void LArOpticksAna::endJob()
+  {
+    if (!fDebug) return;
+    std::cout << "\n[LArOpticksAna] ===== Summary of " << fJob.events << " events =====\n"
+              << "    stage                        events with any         total\n";
+    auto const line = [](std::string const& stage, int events, double total) {
+      std::cout << "    " << std::left << std::setw(29) << stage << std::right << std::setw(15)
+                << events << std::setw(14) << total << "\n";
+    };
+    line("photons made (" + fEdepLabel.label() + ")", fJob.edeps, fJob.photonsMade);
+    line("photons arrived", fJob.arrived, fJob.photonsArrived);
+    line("waveforms", fJob.waveforms, fJob.nWaveforms);
+    line("OpHits", fJob.hits, fJob.nHits);
+    line("OpFlashes", fJob.flashes, fJob.nFlashes);
+    std::cout << std::flush;
   }
 
   //--------------------------------------------------------------------------//

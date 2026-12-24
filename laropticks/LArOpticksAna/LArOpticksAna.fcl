@@ -1,5 +1,6 @@
 BEGIN_PROLOG
 
+# DUNE FD-HD
 laropticks_ana:
 {
   module_type:     "LArOpticksAna"
@@ -8,7 +9,7 @@ laropticks_ana:
   GeneratorLabel:  "generator"
   G4Label:         "largeant"
   # The label of the optical simulation ("optical") is set in the PhotonBackTrackerService,
-  # see run_LArOpticksAna_dune10kt_1x2x6.fcl
+  # see the run_LArOpticksAna_*.fcl files
 
   # Photon detectors
   OpHitLabel:      "ophitspe"      # must be the InputModule of opflash
@@ -24,5 +25,10 @@ laropticks_ana:
 
   SavePhotons:     true            # sdp_ branches: every simulated photon deposit
 }
+
+# ProtoDUNE-HD. Same labels as the FD, except for the hits given to Pandora.
+# standard_reco_protodunehd_MC.fcl does not run "pandorapid": trk_pida and trk_chi2pid are -999.
+laropticks_ana_protodunehd: @local::laropticks_ana
+laropticks_ana_protodunehd.HitLabel: "hitpdune"
 
 END_PROLOG
