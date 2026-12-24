@@ -1,0 +1,15 @@
+# One 50 MeV electron per event, like prodsinglep_protodunehd.fcl, but always inside the active argon.
+#
+#   lar -c prodsinglep_protodunehd_inside.fcl -n 20 -o gen_inside.root
+
+#include "prodsinglep_protodunehd.fcl"
+
+# The default is anywhere within +-600 cm of (0, 0, 300) cm, of which about 11% is active argon.
+# With PosDist 0 the position is uniform within +-Sigma. This box is in the middle of the x > 0 side.
+physics.producers.generator.PosDist: 0
+physics.producers.generator.X0: [ 180. ]
+physics.producers.generator.Y0: [ 300. ]
+physics.producers.generator.Z0: [ 230. ]
+physics.producers.generator.SigmaX: [ 50. ]
+physics.producers.generator.SigmaY: [ 50. ]
+physics.producers.generator.SigmaZ: [ 50. ]
