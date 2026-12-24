@@ -1,0 +1,3 @@
+#include "standard_detsim_protodunehd.fcl"
+
+physics.producers.opdigi.InputModules: [ "optical" ]
